@@ -156,7 +156,17 @@ function hebMonthYearFallback(date) {
 }
 function hebFullStr(date)  { return HEB_FULL_FMT.format(date); }
 function gregFullStr(date) { return GREG_FULL_FMT.format(date); }
-function formatILTime(d)   { return d ? TIME_IL_FMT.format(d) : "—"; }
+const TIME_LOCAL_FMT = new Intl.DateTimeFormat("he-IL", { hour: "2-digit", minute: "2-digit", hour12: false });
+/** שעה לתצוגה. מיקום בישראל — שעון ישראל; מיקום בחו״ל — שעון המכשיר */
+function formatILTime(d) {
+  if (!d) return "—";
+  let inIsrael = true;
+  try {
+    const loc = loadLocation();
+    inIsrael = loc.lat > 29 && loc.lat < 33.6 && loc.lng > 34 && loc.lng < 36.2;
+  } catch {}
+  return (inIsrael ? TIME_IL_FMT : TIME_LOCAL_FMT).format(d);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Gematriya helpers — משתמשים ב-gematriya() של Hebcal ישירות
@@ -181,7 +191,16 @@ function numToGem(n) {
   return String(n);
 }
 
-function hebMonthName(hMonth) {
+function isHebLeapYear(hYear) {
+  try {
+    if (typeof HDateCtor?.isLeapYear === "function") return HDateCtor.isLeapYear(hYear);
+    return !!new HDateCtor(1, 7, hYear).isLeapYear?.();
+  } catch { return false; }
+}
+
+/** שם החודש העברי. hYear (רשות) — כדי להציג "אדר א׳" בשנה מעוברת */
+function hebMonthName(hMonth, hYear) {
+  if (hMonth === 12 && hYear && isHebLeapYear(hYear)) return "אדר א׳";
   return HEB_MONTH_NAMES[hMonth] || String(hMonth);
 }
 
@@ -194,7 +213,7 @@ function hebDayGem(date) {
 
 /** כותרת "חודש שנה" בגימטריה, למשל "ניסן תשפ״ו" */
 function hebMonthYearGem(hYear, hMonth) {
-  return `${hebMonthName(hMonth)} ${numToGem(hYear)}`;
+  return `${hebMonthName(hMonth, hYear)} ${numToGem(hYear)}`;
 }
 
 /** תאריך עברי מלא בגימטריה, למשל "יום שני, ט״ו ניסן תשפ״ו" */
@@ -203,7 +222,7 @@ function hebFullGem(date) {
   try {
     const hd  = new HDateCtor(date);
     const dow = new Intl.DateTimeFormat("he-IL", { weekday: "long" }).format(date);
-    return `${dow}, ${numToGem(hd.getDate())} ${hebMonthName(hd.getMonth())} ${numToGem(hd.getFullYear())}`;
+    return `${dow}, ${numToGem(hd.getDate())} ${hebMonthName(hd.getMonth(), hd.getFullYear())} ${numToGem(hd.getFullYear())}`;
   } catch { return hebFullStr(date); }
 }
 
@@ -417,6 +436,7 @@ function loadSettings() {
 }
 function saveSettings(s) {
   saveJson(STORAGE.settings, s);
+  refreshNotificationsSoon(); // שעות ודקות התזכורת, שיטות החישוב — משפיעים על ההתראות שתוזמנו
 }
 
 const THEMES = ["dark", "light", "floral", "jerusalem", "parchment", "sage", "pearl"];
@@ -838,6 +858,16 @@ function getSortedEntries() {
   }
   return list.sort((a, b) => b.date - a.date);
 }
+/** מספר ימי ההפלגה מהראייה הקודמת עד הראייה ב-iso (כולל שני הימים), או null אם אין ראייה קודמת */
+function haflagahDaysFor(iso) {
+  const list = getSortedEntries();               // מהחדשה לישנה
+  const i = list.findIndex(e => e.iso === iso);
+  if (i < 0 || i + 1 >= list.length || !HDateCtor) return null;
+  try {
+    const curr = new HDateCtor(list[i].date), prev = new HDateCtor(list[i + 1].date);
+    return Math.abs(curr.abs() - prev.abs()) + 1;
+  } catch { return null; }
+}
 function adjustForNight(date, tod) {
   return tod !== "night" ? date : new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
 }
@@ -1188,11 +1218,8 @@ function detectRareVesetPatterns(entries, settings) {
     // ── 4. וסת הסירוג ──
     // אותו יום עברי, הפרש 2 חודשים עבריים בין כל זוג
     if (d0 === d1 && d1 === d2 && m10 === 2 && m21 === 2) {
-      const nextMInfo = addHebMonths(hd0.getFullYear(), hd0.getMonth(), 2);
-      const maxDay    = getHebDaysInMonth(nextMInfo.year, nextMInfo.month);
-      const nextHd    = d0 <= maxDay
-        ? new HDateCtor(d0, nextMInfo.month, nextMInfo.year)
-        : new HDateCtor(maxDay, nextMInfo.month, nextMInfo.year);
+      // יום שאינו קיים בחודש היעד (ל׳ בחודש חסר) — כמו בוסת החודש: ר״ח של החודש שאחריו
+      const nextHd = monthVesetForOffset(hd0, 2);
       results.push({ type: "sirug", hDay: d0, nextHd, nextHds: [nextHd] });
     }
 
@@ -1341,6 +1368,12 @@ function getActiveVesetState(entries) {
     }
   }
 
+  // חזרה לוסת הקבוע: הראייה האחרונה היא זו שאישרה את הוסת (בזמנו ובעונתו) —
+  // אינה חוששת עוד לוסת שאינו קבוע
+  if (missed === 0 && entries[0].tod === estFixed.tod && entries[0].iso === isoKey(baseHd.greg())) {
+    return { mode: "fixed", fixed: estFixed };
+  }
+
   // עדיין פעיל: הראיה האחרונה (entries[0]) שונה מהוסת הקבוע
   return { mode: "changed", fixed: estFixed, confirmedBaseHd: baseHd, missedCount: missed };
 }
@@ -1412,11 +1445,11 @@ function computeMarks() {
   const vesetState = getActiveVesetState(entries);
 
   // ── עזר: סימון 3 הופעות של וסת קבוע ──
-  function markFixedOccurrences(fixed, baseHd) {
+  function markFixedOccurrences(fixed, baseHd, firstIdx = 1) {
     const isMonth  = fixed.type === "month";
     const step     = isMonth ? null : fixed.interval - 1;
     const ftod     = fixed.tod || vesetTod; // הוסת הקבוע — בעונה שבה נקבע
-    for (let i = 1; i <= 3; i++) {
+    for (let i = firstIdx; i <= 3; i++) {
       let occGreg;
       if (isMonth) {
         occGreg = monthVesetForOffset(baseHd, i).greg();
@@ -1465,7 +1498,7 @@ function computeMarks() {
     if (fixed.type === "month") {
       // וסת חודש: אותו יום עברי לחודש, ללא קשר למחלוקת
       sum += `\nחשש לוסת החודש הקבוע (${numToGem(fixed.hDay)} לחודש, טרם נעקר):`;
-      markFixedOccurrences(fixed, confirmedBaseHd);
+      markFixedOccurrences(fixed, confirmedBaseHd, missedCount + 1); // בלי מועדים שכבר פוספסו
 
     } else {
       // וסת הפלגה: חישוב לפי שיטת הפוסק
@@ -1979,6 +2012,14 @@ function buildCell({ date, muted, today, marks }) {
     const st = document.createElement("div");
     st.className   = "cell__status cell__status--" + status;
     st.textContent = status === "night" ? "לילה" : "יום";
+    const hafDays = haflagahDaysFor(key);
+    if (hafDays) {
+      const hd = document.createElement("span");
+      hd.className   = "cell__haflagah";
+      hd.textContent = ` · ${hafDays}`;
+      st.title       = `הפלגה של ${hafDays} ימים מהראייה הקודמת`;
+      st.appendChild(hd);
+    }
     if (state.entries[key]?.feelings) {
       const dot = document.createElement("span");
       dot.className = "cell__feelings-dot";
@@ -2169,7 +2210,7 @@ function buildCell({ date, muted, today, marks }) {
         let   label   = `+${d} ימים`;
         try {
           const hd = new HDateCtor(optDate);
-          label = `${numToGem(d + 1)} ימים — עד ${numToGem(hd.getDate())} ${hebMonthName(hd.getMonth())}`;
+          label = `${numToGem(d + 1)} ימים — עד ${numToGem(hd.getDate())} ${hebMonthName(hd.getMonth(), hd.getFullYear())}`;
         } catch {}
         opts += `<option value="${optIso}"${currentEndIso === optIso ? " selected" : ""}>${label}</option>`;
       }
@@ -2349,11 +2390,17 @@ function exportIcs() {
   const uidCount  = {}; // מונה לפי iso+cat למניעת UID כפול
 
   for (const [iso, labels] of Object.entries(marks)) {
-    const dt = parseIsoKey(iso); if (!dt) continue;
-    for (const { label, cat } of labels) {
-      if (cat === "pill-stop") continue; // סימון ידני — לא אירוע מחושב
-      const summary   = `טהרת אסתר — ${label}`;
-      const desc      = ICS_CAT_DESC[cat] || label;
+    const cellDate = parseIsoKey(iso); if (!cellDate) continue;
+    for (const { label, cat, tod } of labels) {
+      if (cat === "pill-stop") continue;         // סימון ידני — לא אירוע מחושב
+      if (cat === "approaching-veset") continue; // תג על יום וסת שכבר מיוצא בעצמו
+      // משבצת = תאריך עברי שמתחיל בלילה שלפניו. עונת לילה מתחילה בשקיעה של היום הלועזי
+      // הקודם — האירוע נרשם באותו יום, כדי שהתזכורת תגיע לפני העונה ולא אחריה.
+      const isNight   = tod === "night";
+      const dt        = isNight ? prevDay(cellDate) : cellDate;
+      const summary   = `טהרת אסתר — ${label}` + (isNight ? " (מהשקיעה היום)" : "");
+      const desc      = (ICS_CAT_DESC[cat] || label) +
+        (isNight ? `\nעונת הלילה מתחילה בשקיעה של יום זה ונמשכת עד הזריחה שלמחרת (${hebFullGem(cellDate)}).` : "");
       const uidKey    = `${iso}-${cat}`;
       uidCount[uidKey] = (uidCount[uidKey] || 0) + 1;
       const uid       = `${uidKey}-${uidCount[uidKey]}@taharat-esther`;
@@ -2537,7 +2584,7 @@ function openHistory() {
         const hd  = new HDateCtor(e.date);
         const row = document.createElement("tr");
         const tdMonth = document.createElement("td");
-        tdMonth.textContent = hebMonthName(hd.getMonth());
+        tdMonth.textContent = hebMonthName(hd.getMonth(), hd.getFullYear());
         const tdDay = document.createElement("td");
         tdDay.textContent = numToGem(hd.getDate());
         const tdTod = document.createElement("td");
@@ -2678,12 +2725,10 @@ function renderAnnualView() {
 
   els.annualGrid.innerHTML = "";
 
-  // סדר חודשים — מתשרי (7) עד אלול (6 בשנה רגילה) / אדר ב׳ (13) בשנה מעוברת
+  // סדר חודשים — מתשרי (7) עד אדר (12) או אדר ב׳ (13 בשנה מעוברת), ואז מניסן (1) עד אלול (6)
   const monthOrder = [];
-  for (let m = 7; m <= monthsCount + 6; m++) {
-    const mm = m > 13 ? m - 13 : m;
-    if (mm >= 1 && mm <= 13) monthOrder.push(mm);
-  }
+  for (let m = 7; m <= monthsCount; m++) monthOrder.push(m);
+  for (let m = 1; m <= 6; m++) monthOrder.push(m);
 
   for (const hMonth of monthOrder) {
     let daysInMonth;
@@ -2694,7 +2739,7 @@ function renderAnnualView() {
 
     const nameEl = document.createElement("div");
     nameEl.className = "annual-month__name";
-    nameEl.textContent = hebMonthName(hMonth);
+    nameEl.textContent = hebMonthName(hMonth, hYear);
     card.appendChild(nameEl);
 
     // כותרות ימות שבוע
@@ -3535,3 +3580,4 @@ if (!localStorage.getItem(STORAGE.tourSeen)) {
   localStorage.setItem(STORAGE.tourSeen, "1");
   setTimeout(() => startTour(0), 700);
 }
+

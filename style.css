@@ -321,6 +321,7 @@ a.iconbtn {
 }
 .cell__half .cell__onah--day,
 .cell__half .cell__status { margin-top: 0; }
+.cell__haflagah { font-weight: 800; }
 .cell__onah {
   font-size: 9px;
   font-weight: 700;
@@ -1491,6 +1492,16 @@ input[type="time"] {
   box-shadow: 0 0 0 3px var(--focus);
 }
 .input--textarea::placeholder { color: var(--muted); opacity: 0.7; }
+
+/* הערת הסבר בחלון ההגדרות */
+.setting-note {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+}
 
 /* שדות טקסט / מספר / שעה בהגדרות ובצור קשר — באותו סגנון כמו .input--textarea */
 .input--text,
