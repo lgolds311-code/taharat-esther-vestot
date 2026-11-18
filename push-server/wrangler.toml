@@ -1,0 +1,30 @@
+name = "taharat-esther-push"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+# שליחת הצלצולים שהגיע זמנם — כל דקה
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "taharat-esther-push"
+database_id = "ab5f7294-f889-46c0-b0e2-5b12e174d6ea"
+
+# השרת קורא לעצמו כדי לפצל עומס להרצות נפרדות (כל הרצה עם מגבלות משלה)
+[[services]]
+binding = "SELF"
+service = "taharat-esther-push"
+
+# הגבלת קצב לרישום/ביטול — לפי כתובת החיבור (משתמשות נטפרי יוצאות מכתובות משותפות, לכן נדיב)
+[[ratelimits]]
+name = "SYNC_LIMITER"
+namespace_id = "1001"
+simple = { limit = 120, period = 60 }
+
+[vars]
+ALLOWED_ORIGINS = "https://lgolds311-code.github.io,http://localhost:3456"
+VAPID_SUBJECT   = "https://lgolds311-code.github.io/taharat-esther-vestot/"
+
+# סודות (לא בקובץ הזה! מוגדרים עם wrangler secret put, ובבדיקות מקומיות ב-.dev.vars):
+#   VAPID_PUBLIC_KEY, VAPID_PRIVATE_JWK, DISPATCH_KEY

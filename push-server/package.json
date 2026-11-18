@@ -1,0 +1,14 @@
+{
+  "name": "taharat-esther-push",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "db:local": "wrangler d1 execute taharat-esther-push --local --file=schema.sql",
+    "db:remote": "wrangler d1 execute taharat-esther-push --remote --file=schema.sql",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

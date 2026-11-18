@@ -453,9 +453,20 @@
             </div>
 
             <div class="setting-note">
-              💡 ההתראות מופיעות רק כשהאפליקציה פתוחה. כדי לקבל תזכורות גם כשהיא סגורה —
-              ייצאו את המועדים ליומן של המכשיר (כפתור "ייצוא ליומן (ICS)" מתחת ללוח), והיומן יזכיר במועד.
+              💡 ההתראות הרגילות מופיעות רק כשהאפליקציה פתוחה. כדי לקבל תזכורות גם כשהיא סגורה —
+              הפעילו את האפשרות שמתחת, או ייצאו את המועדים ליומן של המכשיר (כפתור "ייצוא ליומן (ICS)" מתחת ללוח).
             </div>
+
+            <div class="setting-row" id="push-row" hidden>
+              <div class="setting-label">
+                <div class="setting-name">התראות גם כשהאפליקציה סגורה</div>
+                <div class="setting-desc">דרך שרת ההתראות — נשלחות לשרת רק השעות, בלי תוכן. לחצו לפרטים</div>
+              </div>
+              <button id="push-toggle" class="toggle-btn" role="switch" aria-checked="false" type="button" aria-label="התראות גם כשהאפליקציה סגורה">
+                <span class="toggle-btn__knob"></span>
+              </button>
+            </div>
+            <div id="push-status" class="push-status" role="status" hidden></div>
 
             <div id="notif-sub" class="settings-group--dimmed">
 

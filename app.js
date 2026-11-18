@@ -568,15 +568,35 @@ function refreshNotificationsSoon() {
   setTimeout(() => { notifRefreshPending = false; checkDailyNotifications(); }, 0);
 }
 
+/**
+ * הצגת התראת מערכת. דרך ה-service worker כשאפשר: Chrome באנדרואיד אינו תומך ב-new Notification()
+ * מתוך דף, וכך גם לחיצה על ההתראה מחזירה לאפליקציה. בלי service worker — הדרך הישנה.
+ */
+async function showAppNotification(title, opts) {
+  try {
+    const reg = await Promise.race([
+      navigator.serviceWorker?.ready,
+      new Promise(resolve => setTimeout(resolve, 1500)),
+    ]);
+    if (reg?.showNotification) { await reg.showNotification(title, opts); return; }
+  } catch {}
+  new Notification(title, opts);
+}
+
 /** בדיקת התראות יומית — בעליית האפליקציה, אחרי שינויים, ומחדש בכל חצות */
 function checkDailyNotifications() {
   notifTimers.forEach(clearTimeout);
   notifTimers = [];
+  syncPushUI();
 
   // בדפדפנים שלא תומכים ב-Notifications — יציאה שקטה
   if (!("Notification" in window)) return;
   if (!state.settings?.notificationsEnabled) return;
   if (Notification.permission !== "granted") return;
+
+  // התראות דרך השרת (אם הופעלו): מעדכנים את השרת. התזמון במכשיר ממשיך לפעול כרשת ביטחון
+  // (שרת לא זמין, סינון) — כפילות נמנעת דרך רשימת "הוצגו" המשותפת עם ה-service worker.
+  pushSyncSoon();
 
   const now      = new Date();
   const todayKey = isoKey(now);
@@ -598,25 +618,28 @@ function checkDailyNotifications() {
     localStorage.setItem(STORAGE.lastNotification, JSON.stringify(sentLog));
   };
 
-  const loc = loadLocation();
-  const sun = getSunTimes(now, loc.lat, loc.lng);
-  if (!sun) return;
-
-  const { sunrise, sunset } = sun;
-
   /** שליחת התראה אחת (אם לא נשלחה עדיין) */
-  const send = (id, title, body) => {
-    if (sentSet.has(id)) return;
+  const inFlight = new Set();
+  const send = async (id, title, body) => {
+    if (sentSet.has(id) || inFlight.has(id)) return;
+    inFlight.add(id);
+    const pushId = `${todayKey}:${id}`;   // אותו מזהה שבו ה-service worker מציג את התזכורת מהשרת
     try {
+      // ייתכן שהצלצול מהשרת כבר הציג את התזכורת הזו
+      if (state.settings.pushEnabled && await pushWasShown(pushId)) {
+        sentSet.add(id); saveSent();
+        return;
+      }
       const soundType = state.settings.notifSound || "default";
-      const notifOpts = { body, icon: "./icon.svg", lang: "he", dir: "rtl" };
+      const notifOpts = { body, icon: "./icon-192.png", lang: "he", dir: "rtl", tag: pushId };
       // כשמנגנים צליל מותאם — מושתקים את צליל המערכת
       if (soundType !== "default") notifOpts.silent = true;
-      new Notification(`טהרת אסתר — ${title}`, notifOpts);
+      await showAppNotification(`טהרת אסתר — ${title}`, notifOpts);
       startRepeatSound(soundType, id, title);
       sentSet.add(id);
       saveSent();
-    } catch {}
+      if (state.settings.pushEnabled) pushMarkShown(pushId);
+    } catch {} finally { inFlight.delete(id); }
   };
 
   /** תזמון התראה — מיידית אם הזמן כבר עבר, אחרת setTimeout */
@@ -638,15 +661,34 @@ function checkDailyNotifications() {
     }
   };
 
+  const { marks } = computeMarks();
+  for (const r of buildRemindersForDay(now, marks)) scheduleAt(r.at, r.id, r.title, r.body);
+}
+
+/**
+ * כל התזכורות של יום לועזי אחד — מקור אחד גם להתראות במכשיר וגם לשרת ההתראות.
+ * @param {Date}   day   — יום לועזי (כל שעה ביום)
+ * @param {Object} marks — תוצאת computeMarks().marks
+ * @returns {Array<{at: Date, id: string, title: string, body: string}>}
+ */
+function buildRemindersForDay(day, marks) {
+  const out = [];
+  const d0       = startOfDay(day);
+  const todayKey = isoKey(d0);
+  const loc = loadLocation();
+  const sun = getSunTimes(new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), 12), loc.lat, loc.lng);
+  if (!sun) return out;
+  const { sunrise, sunset } = sun;
+  const add = (at, id, title, body) => { if (at && !isNaN(at)) out.push({ at, id, title, body }); };
+
   // ── תזכורות וסת ──
   // משבצת בלוח = תאריך עברי שמתחיל בלילה שלפניו. לכן ביום לועזי "היום":
   //   עונת יום של משבצת היום   — מהזריחה עד השקיעה היום (פתיחה + בדיקה)
   //   עונת לילה של משבצת מחר  — מתחילה היום בשקיעה (פתיחה)
   //   עונת לילה של משבצת היום — התחילה אתמול בשקיעה, נגמרת בזריחה היום (בדיקה)
-  const { marks } = computeMarks();
   const VESET_CATS = new Set(["veset", "veset-rare", "veset-pills"]);
   const vesetMarks = (key, tod) => (marks[key] || []).filter(m => VESET_CATS.has(m.cat) && m.tod === tod);
-  const tomorrowKey  = isoKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  const tomorrowKey  = isoKey(new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1));
   const dayToday     = vesetMarks(todayKey, "day");
   const nightToday   = vesetMarks(todayKey, "night");
   const nightTonight = vesetMarks(tomorrowKey, "night");
@@ -658,30 +700,30 @@ function checkDailyNotifications() {
   const label1     = state.settings.notif1Name || "תחילת עונת פרישה";
   const label2     = state.settings.notif2Name || "זמן לבדיקה";
   const names      = (list) => list.map(m => m.label).join(", ");
-  // שעת "בדיקת בוקר" (הגדרות → תזכורות): שעה קבועה גוברת על דקות אחרי הזריחה.
-  // משמשת לשבעה נקיים וגם לבדיקה שבסוף עונת לילה — רוב הנשים קמות אחרי הזריחה ובודקות כשהן קמות.
-  function morningCheckTime() {
-    const morningFixed = state.settings.hefsekMorningTime || "";
-    if (morningFixed) return atFixed(morningFixed);
-    return new Date(sunrise.getTime() + (state.settings.hefsekMorningMin ?? 0) * 60_000);
-  }
   const before     = (base, min) => new Date(base.getTime() - min * 60_000);
   const atFixed    = (hhmm) => {
     const [hh, mm] = hhmm.split(":").map(Number);
-    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm);
+    return new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), hh, mm);
+  };
+  // שעת "בדיקת בוקר" (הגדרות → תזכורות): שעה קבועה גוברת על דקות אחרי הזריחה.
+  // משמשת לשבעה נקיים וגם לבדיקה שבסוף עונת לילה — רוב הנשים קמות אחרי הזריחה ובודקות כשהן קמות.
+  const morningCheckTime = () => {
+    const morningFixed = state.settings.hefsekMorningTime || "";
+    if (morningFixed) return atFixed(morningFixed);
+    return new Date(sunrise.getTime() + (state.settings.hefsekMorningMin ?? 0) * 60_000);
   };
 
   // ── תזכורת ראשונה: פתיחת עונה ──
   if (fixedTime1) {
     const opening = [...dayToday, ...nightTonight];
-    if (opening.length) scheduleAt(atFixed(fixedTime1), `fixed1-${fixedTime1}`, label1, names(opening));
+    if (opening.length) add(atFixed(fixedTime1), `fixed1-${fixedTime1}`, label1, names(opening));
   } else {
     if (dayToday.length) {
-      scheduleAt(before(sunrise, startMin), "day-start", label1,
+      add(before(sunrise, startMin), "day-start", label1,
         `זריחה בשעה ${formatILTime(sunrise)} — ${names(dayToday)}`);
     }
     if (nightTonight.length) {
-      scheduleAt(before(sunset, startMin), "night-start", label1,
+      add(before(sunset, startMin), "night-start", label1,
         `שקיעה בשעה ${formatILTime(sunset)} — ${names(nightTonight)}`);
     }
   }
@@ -689,75 +731,50 @@ function checkDailyNotifications() {
   // ── תזכורת שנייה: זמן לבדיקה לפני סוף העונה ──
   if (fixedTime2) {
     const ending = [...nightToday, ...dayToday];
-    if (ending.length) scheduleAt(atFixed(fixedTime2), `fixed2-${fixedTime2}`, label2, names(ending));
+    if (ending.length) add(atFixed(fixedTime2), `fixed2-${fixedTime2}`, label2, names(ending));
   } else {
     if (nightToday.length) {
       // סוף עונת לילה — בדיקה כשקמים בבוקר (שעת "בדיקת בוקר"), לא לפני הזריחה
-      scheduleAt(morningCheckTime(), "night-check", label2,
+      add(morningCheckTime(), "night-check", label2,
         `בוקר טוב — בדיקה לסיום עונת הלילה: ${names(nightToday)}`);
     }
     if (dayToday.length) {
-      scheduleAt(before(sunset, endMin), "day-check", label2,
+      add(before(sunset, endMin), "day-check", label2,
         `עוד ${endMin} דק׳ עד השקיעה — ${names(dayToday)}`);
     }
   }
 
   // ── תזכורת הפסק טהרה — רק ביום המדויק ──
-  const vestList = getSortedEntries();
-  const lastVest = vestList[0];
+  const lastVest = getSortedEntries()[0];
   if (lastVest) {
     const targetDate = getCurrentHefsekTargetDate(lastVest.iso);
     const vestDate   = parseIsoKey(lastVest.iso);
-    if (targetDate && sameYmd(now, targetDate)) {
-      if (!hasValidHefsekAfter(vestDate)) {
-        const fixedT = state.settings.hefsekReminderTime || "";
-        let hefsekT;
-        if (fixedT) {
-          const [hh, mm] = fixedT.split(":").map(Number);
-          hefsekT = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm);
-        } else {
-          hefsekT = new Date(sunset.getTime() - (state.settings.hefsekReminderMin ?? 30) * 60_000);
-        }
-        scheduleAt(hefsekT, `hefsek-reminder-${todayKey}`, "הפסק טהרה", "הגיע הזמן לעשות הפסק טהרה לפני השקיעה");
-      }
+    if (targetDate && sameYmd(d0, targetDate) && !hasValidHefsekAfter(vestDate)) {
+      const fixedT  = state.settings.hefsekReminderTime || "";
+      const hefsekT = fixedT ? atFixed(fixedT)
+        : new Date(sunset.getTime() - (state.settings.hefsekReminderMin ?? 30) * 60_000);
+      add(hefsekT, `hefsek-reminder-${todayKey}`, "הפסק טהרה", "הגיע הזמן לעשות הפסק טהרה לפני השקיעה");
     }
   }
 
   // ── תזכורות שבעה נקיים ──
   const nekiimDay = isShivaNekiimDay(todayKey);
   if (nekiimDay) {
-    const morningT = morningCheckTime();
-    scheduleAt(morningT, `nekiim-morning-${todayKey}`, `בדיקת בוקר (יום ${nekiimDay})`, "בוקר טוב, לא לשכוח בדיקת בוקר של שבעה נקיים");
+    add(morningCheckTime(), `nekiim-morning-${todayKey}`, `בדיקת בוקר (יום ${nekiimDay})`, "בוקר טוב, לא לשכוח בדיקת בוקר של שבעה נקיים");
 
     // בדיקת ערב — שעה קבועה גוברת על דקות לפני שקיעה
-    let eveningT;
     const eveningFixed = state.settings.hefsekEveningTime || "";
-    if (eveningFixed) {
-      const [hh, mm] = eveningFixed.split(":").map(Number);
-      eveningT = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm);
-    } else {
-      eveningT = new Date(sunset.getTime() - (state.settings.hefsekEveningMin ?? 30) * 60_000);
-    }
-    scheduleAt(eveningT, `nekiim-evening-${todayKey}`, `בדיקת ערב (יום ${nekiimDay})`, "לא לשכוח בדיקת ערב לפני השקיעה");
+    const eveningT = eveningFixed ? atFixed(eveningFixed)
+      : new Date(sunset.getTime() - (state.settings.hefsekEveningMin ?? 30) * 60_000);
+    add(eveningT, `nekiim-evening-${todayKey}`, `בדיקת ערב (יום ${nekiimDay})`, "לא לשכוח בדיקת ערב לפני השקיעה");
 
     // ── תזכורת טבילה — רק ביום 7 ──
     if (nekiimDay === 7 && state.settings.hefsekMikvehReminder !== false) {
       const mikvehTime = state.settings.hefsekMikvehTime || "";
-      let mikvehT;
-      if (mikvehTime) {
-        const [hh, mm] = mikvehTime.split(":").map(Number);
-        mikvehT = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm);
-      } else {
-        mikvehT = new Date(sunset);
-      }
-      scheduleAt(
-        mikvehT,
-        `mikveh-${todayKey}`,
-        "ערב טבילה",
-        "היום בערב טבילה."
-      );
+      add(mikvehTime ? atFixed(mikvehTime) : new Date(sunset), `mikveh-${todayKey}`, "ערב טבילה", "היום בערב טבילה.");
     }
   }
+  return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1311,7 +1328,7 @@ function computeExpectedOccurrence(fixed, baseHd, k) {
  *   "changed" — וסת קבוע פעיל מהעבר, אך הראיה האחרונה שונה; טרם נעקר
  *   "none"    — אין וסת קבוע (לא נקבע / נעקר)
  *
- * עקירה: וסת קבוע נעקר אחרי 3 פעמים רצופות שהגיע ולא ראתה.
+ * עקירה: וסת קבוע נעקר אחרי 3 פעמים רצופות שהגיע ולא ראתה (פעם נספרת רק אחרי שהיום עבר כולו).
  * חזרה: אם ראתה בזמן הקבוע לפני 3 פוספוסים — חוזרת לוסת הקבוע.
  *
  * @param {Array} entries — מיון מחדש לישן
@@ -1362,6 +1379,8 @@ function getActiveVesetState(entries) {
       missed = 0;
       k      = 1;
     } else {
+      // יום הוסת הוא היום — הוא עוד לא עבר, ולכן עוד לא "פוספס": הוסת עדיין בתוקף ומסומן היום
+      if (expGreg >= today) break;
       missed++;
       if (missed >= 3) return { mode: "none" }; // נעקר
       k++;
@@ -2479,7 +2498,12 @@ els.importBackupFile?.addEventListener("change", (e) => {
       const data = JSON.parse(ev.target.result);
       if (!data || typeof data !== "object") throw new Error("פורמט לא תקין");
       if (data.entries)  { state.entries  = data.entries;  saveJson(STORAGE.entries, state.entries); }
-      if (data.settings) { state.settings = { ...loadSettings(), ...data.settings }; saveSettings(state.settings); }
+      if (data.settings) {
+        // התראות דרך השרת דורשות הסכמה במכשיר הזה — לא עוברות מגיבוי של מכשיר אחר
+        const pushEnabled = !!state.settings.pushEnabled;
+        state.settings = { ...loadSettings(), ...data.settings, pushEnabled };
+        saveSettings(state.settings);
+      }
       const loc = data.location;
       if (loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)) saveLocation(loc.lat, loc.lng, loc.name || GPS_LOCATION_NAME);
       state.settings.theme = applyTheme(state.settings.theme || "light");
@@ -2896,6 +2920,8 @@ els.notificationsToggle?.addEventListener("click", async () => {
     state.settings.notificationsEnabled = false;
     saveSettings(state.settings);
     if (els.notifSub) els.notifSub.classList.add("settings-group--dimmed");
+    if (state.settings.pushEnabled) disablePush();   // כיבוי התראות מכבה גם את ההתראות דרך השרת
+    syncPushUI();
     return;
   }
 
@@ -3374,6 +3400,327 @@ state.settings.theme = applyTheme(state.settings.theme || "light");
   });
 })();
 
+// ─────────────────────────────────────────────────────────────────────────────
+// התראות דרך שרת (Web Push) — גם כשהאפליקציה סגורה. רשות בלבד, בהסכמה מפורשת.
+//
+// השרת מקבל רק כתובת מנוי אנונימית שהדפדפן מייצר + רשימת שעות "צלצול".
+// נוסח התזכורות נשאר במכשיר (IndexedDB "taharat-push"); כשמגיע צלצול ריק מהשרת,
+// ה-service worker מוצא בזיכרון המקומי את התזכורת שהגיע זמנה ומציג אותה.
+// ─────────────────────────────────────────────────────────────────────────────
+// לבדיקה מול שרת מקומי (wrangler dev): localStorage["monthlyCalendar.pushServerDev"] = "http://localhost:8787"
+const PUSH_SERVER_URL = (() => {
+  try {
+    const dev = localStorage.getItem("monthlyCalendar.pushServerDev");
+    if (dev && location.hostname === "localhost") return dev;
+  } catch {}
+  return "https://taharat-esther-push.lgmail-img.workers.dev";
+})();
+const PUSH_VAPID_PUBLIC_KEY = "BLCeyDA1YCXwBv9LoQMcjTi7wUn-KqwVhfFStDSWL3KLQRT_8eFdcyA9YL3FfIRu0ghPLsXWNVr9KkZ2Qj9HihY";
+const PUSH_HORIZON_DAYS = 35;   // לכמה ימים קדימה נשלחות השעות (מתעדכן בכל פתיחה)
+
+function pushAvailable() {
+  return !!(PUSH_SERVER_URL && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window);
+}
+function isIOSBrowserTab() {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  return ios && !standalone;
+}
+
+/** מאגר מקומי שמשותף לדף ול-service worker */
+function pushDb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open("taharat-push", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => resolve(r.result);
+    r.onerror   = () => reject(r.error);
+  });
+}
+async function pushKv(op, key, val) {
+  const db = await pushDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("kv", op === "get" ? "readonly" : "readwrite");
+    const st = tx.objectStore("kv");
+    const r  = op === "get" ? st.get(key) : op === "del" ? st.delete(key) : st.put(val, key);
+    tx.oncomplete = () => { db.close(); resolve(r.result); };
+    tx.onerror    = () => { db.close(); reject(tx.error); };
+  });
+}
+
+function b64urlToBytes(s) {
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4);
+  return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+}
+
+/** "מפתח" אקראי שנשמר במכשיר בלבד — רק הוא יכול לעדכן או למחוק את הרישום בשרת */
+async function pushToken() {
+  let token = await pushKv("get", "token");
+  if (!token) {
+    const b = crypto.getRandomValues(new Uint8Array(32));
+    token = [...b].map(x => x.toString(16).padStart(2, "0")).join("");
+    await pushKv("put", "token", token);
+  }
+  return token;
+}
+
+/** כל התזכורות העתידיות ל-PUSH_HORIZON_DAYS הימים הבאים — אותו חישוב כמו ההתראות במכשיר */
+function buildPushSchedule() {
+  const { marks } = computeMarks();
+  const now   = Date.now();
+  const today = startOfDay(new Date());
+  const items = [];
+  for (let i = 0; i < PUSH_HORIZON_DAYS; i++) {
+    const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i);
+    for (const r of buildRemindersForDay(day, marks)) {
+      const t = r.at.getTime();
+      if (t > now + 30_000) items.push({ t, id: `${isoKey(day)}:${r.id}`, title: r.title, body: r.body });
+    }
+  }
+  return items.sort((a, b) => a.t - b.t);
+}
+
+async function pushSubscription(createIfMissing) {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub && createIfMissing) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: b64urlToBytes(PUSH_VAPID_PUBLIC_KEY),
+    });
+  }
+  return sub;
+}
+
+let pushSyncTimer = null;
+/** עדכון השרת אחרי שינוי (מקובץ) — נקרא מ-checkDailyNotifications */
+function pushSyncSoon(delay = 1500) {
+  if (!state.settings?.pushEnabled || !pushAvailable()) return;
+  clearTimeout(pushSyncTimer);
+  pushSyncTimer = setTimeout(() => {
+    pushSync().then(() => setPushStatus(""))
+      .catch(err => setPushStatus("⚠️ עדכון המועדים בשרת ההתראות נכשל. " + pushErrorText(err), true));
+  }, delay);
+}
+
+/** רשימת "הוצגו" המשותפת עם ה-service worker — מונעת הצגה כפולה של אותה תזכורת (מהשרת ומהמכשיר) */
+async function pushWasShown(id) {
+  try { return ((await pushKv("get", "shown")) || []).includes(id); } catch { return false; }
+}
+async function pushMarkShown(id) {
+  try {
+    const shown = (await pushKv("get", "shown")) || [];
+    if (!shown.includes(id)) await pushKv("put", "shown", [...shown, id].slice(-300));
+  } catch {}
+}
+
+/**
+ * שעות הצלצול לשרת: דקות עגולות (בשניות). צלצול מציג כל תזכורת שזמנה עד 2 דקות אחריו,
+ * ולכן תזכורת שצמודה לקודמתה לא מקבלת צלצול משלה (אחרת היה מגיע צלצול "ריק").
+ * @param {Array<{t:number}>} items — ממוין לפי זמן
+ */
+function pushPingTimes(items) {
+  const times = [];
+  for (const i of items) {
+    const t = Math.floor(i.t / 60_000) * 60;
+    if (!times.length || t - times[times.length - 1] >= 120) times.push(t);
+  }
+  return times;
+}
+
+// פעולות מול השרת רצות אחת-אחת: כיבוי ממתין לעדכון שכבר בדרך, ועדכון לא רץ אחרי כיבוי.
+// (בלי זה, עדכון שתוזמן בטעינת הדף היה רושם את המכשיר מחדש מיד אחרי שהמשתמשת כיבתה.)
+let pushChain = Promise.resolve();
+function pushSerial(fn) {
+  const run = pushChain.then(fn, fn);
+  pushChain = run.catch(() => {});
+  return run;
+}
+
+/** שומר את נוסח התזכורות במכשיר ושולח לשרת רק את רשימת השעות */
+function pushSync(opts) {
+  return pushSerial(() => pushSyncNow(opts));
+}
+let pushSyncedThisLoad = false;   // בכל פתיחה של האפליקציה מעדכנים את השרת לפחות פעם אחת
+async function pushSyncNow({ force = false, healed = false } = {}) {
+  if (!state.settings.pushEnabled) return;   // כובה בינתיים
+  const sub = await pushSubscription(true);
+  const now = Date.now();
+  // תזכורות חד-פעמיות שאינן מהלוח (התראת הבדיקה שאחרי ההפעלה) — נשמרות עד שזמנן עבר
+  const extra = ((await pushKv("get", "extra")) || []).filter(i => i.t > now - 3 * 60_000);
+  await pushKv("put", "extra", extra);
+  const items = [...extra, ...buildPushSchedule()].sort((a, b) => a.t - b.t);
+  await pushKv("put", "schedule", items);
+  // סוג הצליל שנבחר — כדי שה-service worker יכבד "ללא צליל" גם כשהאפליקציה סגורה
+  await pushKv("put", "prefs", { sound: state.settings.notifSound || "default" });
+  const times = pushPingTimes(items);
+  const sig   = JSON.stringify([sub.endpoint, times]);
+  const last  = await pushKv("get", "lastSync");
+  if (!force && pushSyncedThisLoad && last && last.sig === sig) return;
+  if (!state.settings.pushEnabled) return;   // כובה תוך כדי ההכנה — לא שולחים
+  const post = (path, body) => fetch(`${PUSH_SERVER_URL}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const token = await pushToken();
+  const res = await post("/v1/sync", { endpoint: sub.endpoint, token, times });
+  if (!res.ok) throw Object.assign(new Error("sync"), { status: res.status });
+  const info = await res.json().catch(() => ({}));
+
+  // ריפוי עצמי: המכשיר כבר נרשם בעבר עם המנוי הזה, אבל השרת לא הכיר אותו — כלומר השרת מחק
+  // אותו כי שירות ההתראות דיווח שהמנוי פג. מנוי כזה לא יקבל צלצולים; מחליפים אותו בחדש.
+  if (info.created && last?.endpoint === sub.endpoint && !healed) {
+    await post("/v1/unsubscribe", { endpoint: sub.endpoint, token }).catch(() => {});
+    try { await sub.unsubscribe(); } catch {}
+    await new Promise(resolve => setTimeout(resolve, 2000));   // לתת לדפדפן לסיים את הביטול לפני מנוי חדש
+    return pushSyncNow({ force: true, healed: true });
+  }
+  pushSyncedThisLoad = true;
+  await pushKv("put", "lastSync", { sig, at: Date.now(), endpoint: sub.endpoint });
+}
+
+function pushErrorText(err) {
+  if (err?.name === "NotAllowedError" || /permission/i.test(err?.message || "") || Notification.permission === "denied") {
+    return "הדפדפן לא אישר התראות לאתר הזה. יש לאפשר התראות בהגדרות הדפדפן (בחלון גלישה בסתר זה לא אפשרי).";
+  }
+  if (err instanceof TypeError || err?.message === "Failed to fetch") {
+    return "לא ניתן להתחבר לשרת ההתראות. ייתכן שאין חיבור, או שהשרת חסום בסינון האינטרנט — נסו שוב מאוחר יותר.";
+  }
+  if (err?.status === 403) return "הרישום בשרת שייך למכשיר אחר. כבו והדליקו מחדש את האפשרות.";
+  if (err?.status === 429) return "שרת ההתראות עמוס כרגע. נסו שוב בעוד כמה דקות.";
+  return "נסו שוב מאוחר יותר.";
+}
+
+function setPushStatus(text, isError = false) {
+  const el = document.getElementById("push-status");
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || "";
+  el.classList.toggle("push-status--error", !!isError);
+}
+
+/** מצב השורה בהגדרות: מוסתרת אם אין שרת/תמיכה, עמומה אם ההתראות כבויות */
+function syncPushUI() {
+  const row = document.getElementById("push-row");
+  const tgl = document.getElementById("push-toggle");
+  if (!row || !tgl) return;
+  row.hidden = !PUSH_SERVER_URL;
+  tgl.setAttribute("aria-checked", String(!!state.settings.pushEnabled));
+  row.classList.toggle("setting-row--disabled", !state.settings.notificationsEnabled);
+}
+
+async function enablePush() {
+  if (isIOSBrowserTab()) {
+    setPushStatus("באייפון: התראות כשהאפליקציה סגורה עובדות רק אחרי התקנה למסך הבית (כפתור השיתוף ← \"הוספה למסך הבית\") ופתיחה משם.", true);
+    return;
+  }
+  if (!pushAvailable()) { setPushStatus("הדפדפן הזה אינו תומך בהתראות כשהאפליקציה סגורה.", true); return; }
+  setPushStatus("מפעילה… (בפעם הראשונה זה עשוי לקחת עד חצי דקה)");
+  try {
+    if (Notification.permission !== "granted" && await Notification.requestPermission() !== "granted") {
+      throw Object.assign(new Error("perm"), { name: "NotAllowedError" });
+    }
+    await pushSerial(() => pushSubscription(true));   // אחרי כיבוי שעוד בדרך, אם יש
+    // התראת בדיקה: צלצול אמיתי מהשרת בתוך כדקה, כדי שהמשתמשת תראה שזה עובד במכשיר שלה
+    await pushKv("put", "extra", [{
+      t: Date.now() + 5000, id: `welcome-${Date.now()}`,
+      title: "ההתראות פעילות ✓", body: "כך ייראו התזכורות — גם כשהאפליקציה סגורה.",
+    }]);
+    state.settings.pushEnabled = true;
+    saveSettings(state.settings);
+    syncPushUI();
+    await pushSync({ force: true });
+    setPushStatus("✅ פעיל. בתוך כדקה תקפוץ התראת בדיקה — אם היא לא הגיעה, כבו והפעילו שוב. כדאי לפתוח את האפליקציה לפחות פעם בחודש, כדי שהמועדים יתעדכנו.");
+  } catch (err) {
+    state.settings.pushEnabled = false;
+    saveSettings(state.settings);
+    syncPushUI();
+    setPushStatus("ההפעלה נכשלה. " + pushErrorText(err), true);
+    // המנוי שנוצר בדפדפן נשאר (שום דבר לא נרשם בשרת): ביטול ויצירה מחדש ברצף עלולים
+    // להשאיר מנוי לא פעיל אצל שירות ההתראות.
+    try { await pushKv("del", "extra"); } catch {}
+  }
+}
+
+async function disablePush() {
+  state.settings.pushEnabled = false;
+  clearTimeout(pushSyncTimer);    // עדכון שתוזמן ועוד לא רץ — מבוטל
+  saveSettings(state.settings);
+  syncPushUI();
+  let serverOk = false;
+  await pushSerial(async () => {   // אחרי עדכון שכבר בדרך, אם יש
+    try {
+      const sub = await pushSubscription(false);
+      if (sub && PUSH_SERVER_URL) {
+        const res = await fetch(`${PUSH_SERVER_URL}/v1/unsubscribe`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint: sub.endpoint, token: await pushToken() }),
+        }).catch(() => null);
+        serverOk = !!res?.ok;
+      } else {
+        serverOk = true;   // אין מנוי — אין מה למחוק
+      }
+      // ביטול המנוי בדפדפן: גם אם השרת לא הושג, הצלצול הבא ייכשל והשרת ימחק את הרישום בעצמו
+      if (sub) await sub.unsubscribe();
+      await pushKv("del", "schedule");
+      await pushKv("del", "extra");
+      await pushKv("del", "lastSync");
+    } catch {}
+  });
+  if (state.settings.pushEnabled) return;   // הופעל מחדש בינתיים
+  setPushStatus(serverOk
+    ? "כובה. השעות נמחקו מהשרת."
+    : "כובה. המכשיר לא יקבל עוד צלצולים; השעות יימחקו מהשרת אוטומטית.");
+}
+
+function openPushConsent(anchorRect) {
+  openPopover({
+    title: "התראות גם כשהאפליקציה סגורה",
+    bodyHTML:
+      `<p>כדי שהתזכורת תקפוץ גם כשהאפליקציה סגורה, שרת ההתראות של טהרת אסתר "מצלצל" למכשיר בשעה הנכונה.</p>` +
+      `<p><strong>מה נשלח לשרת:</strong> רק רשימת השעות שבהן צריך לצלצל, וכתובת אנונימית שהדפדפן מייצר לקבלת התראות.</p>` +
+      `<p><strong>מה לא נשלח:</strong> נוסח התזכורות, תאריכי הראיות, שם, טלפון או דוא״ל. נוסח התזכורת נשאר במכשיר ומוצג רק בו.</p>` +
+      `<p>כמו בכל גלישה, השרת רואה את כתובת החיבור (IP) בזמן העדכון — היא אינה נשמרת. אפשר לכבות בכל רגע, והשעות נמחקות מהשרת.</p>`,
+    actions: [
+      { label: "הפעלה", className: "btn btn--primary", onClick: () => { enablePush(); } },
+      { label: "ביטול", className: "btn btn--ghost", onClick: () => {} },
+    ],
+    anchorRect,
+  });
+}
+
+document.getElementById("push-toggle")?.addEventListener("click", (e) => {
+  e.stopPropagation();   // אחרת הלחיצה סוגרת מיד את חלונית ההסכמה
+  if (!state.settings.notificationsEnabled) {
+    setPushStatus("יש להפעיל קודם את \"הפעלת התראות\".", true);
+    return;
+  }
+  if (state.settings.pushEnabled) disablePush();
+  else openPushConsent(e.currentTarget.getBoundingClientRect());
+});
+
+// צלצול שהגיע כשהאפליקציה פתוחה. נמצא בבדיקות: כשיש חלון פתוח של האפליקציה, Chrome לא תמיד
+// שומר את ההתראה שה-service worker הציג מתוך הצלצול — לכן הדף מציג אותה שוב באותו tag.
+// אם ההתראה של ה-service worker נשארה, זו רק מחליפה אותה בשקט (אותו tag, בלי renotify).
+navigator.serviceWorker?.addEventListener("message", async (e) => {
+  if (e.data?.type !== "push-reminder") return;
+  const soundType = state.settings.notifSound || "default";
+  const visible   = document.visibilityState === "visible";
+  for (const it of e.data.items || []) {
+    try {
+      await showAppNotification(`טהרת אסתר — ${it.title}`, {
+        body: it.body || "", tag: it.id, lang: "he", dir: "rtl",
+        icon: "./icon-192.png", badge: "./icon-192.png",
+        // צליל מותאם מתנגן מהדף (כשהוא גלוי) — לכן צליל המערכת מושתק
+        silent: soundType === "silent" || (visible && soundType !== "default"),
+      });
+    } catch {}
+  }
+  const first = e.data.items?.[0];
+  if (first && visible) startRepeatSound(soundType, first.id, first.title);
+});
+
 if ("serviceWorker" in navigator) {
   /** הצגת פס "גרסה חדשה זמינה" — לחיצה מפעילה את הגרסה הממתינה (ואז הדף נטען מחדש) */
   const showUpdateBanner = (waitingSW) => {
@@ -3400,6 +3747,7 @@ if ("serviceWorker" in navigator) {
 }
 
 renderMonth();
+syncPushUI();
 checkDailyNotifications();
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3581,3 +3929,39 @@ if (!localStorage.getItem(STORAGE.tourSeen)) {
   setTimeout(() => startTour(0), 700);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// סרטון ההדרכה — בחירת שמע: קול אישה / קול גבר / מנגינה בלבד
+// ─────────────────────────────────────────────────────────────────────────────
+(function initVideoVoice() {
+  const video = document.getElementById("madrich-video");
+  const btns  = document.querySelectorAll(".video-voice__btn");
+  if (!video || !btns.length) return;
+  const SRC = {
+    female: "./videos/madrich-video-female.mp4",
+    male:   "./videos/madrich-video-male.mp4",
+    music:  "./videos/madrich-video.mp4",
+  };
+  const KEY = "monthlyCalendar.videoVoice.v1";
+  const mark = (voice) => btns.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.voice === voice)));
+  let current = "female";
+  try { const saved = localStorage.getItem(KEY); if (SRC[saved]) current = saved; } catch {}
+  video.src = SRC[current];
+  mark(current);
+  btns.forEach(btn => btn.addEventListener("click", () => {
+    const voice = btn.dataset.voice;
+    if (!SRC[voice] || voice === current) return;
+    // ממשיכים מאותה נקודה בסרטון
+    const t = video.currentTime, wasPlaying = !video.paused && !video.ended;
+    current = voice;
+    mark(voice);
+    try { localStorage.setItem(KEY, voice); } catch {}
+    video.src = SRC[voice];
+    if (t > 0) {
+      video.addEventListener("loadedmetadata", () => {
+        video.currentTime = Math.min(t, video.duration || t);
+        if (wasPlaying) video.play().catch(() => {});
+      }, { once: true });
+      video.load();
+    }
+  }));
+})();

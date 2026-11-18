@@ -675,7 +675,7 @@ body:is(.theme-light, .theme-floral, .theme-parchment, .theme-sage, .theme-pearl
 
 .popover {
   position: fixed;
-  z-index: 60;
+  z-index: 300;   /* מעל חלונות (200) — כדי שחלונית שנפתחת מתוך ההגדרות לא תוסתר מאחוריהן */
   left: 0;
   top: 0;
   width: 0;
@@ -1503,6 +1503,16 @@ input[type="time"] {
   border: 1px dashed var(--border);
 }
 
+/* מצב ההתראות דרך השרת */
+.push-status {
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 2px 4px;
+  color: var(--muted);
+}
+.push-status--error { color: #dc2626; }
+.popover__body p { margin: 0 0 8px; }
+
 /* שדות טקסט / מספר / שעה בהגדרות ובצור קשר — באותו סגנון כמו .input--textarea */
 .input--text,
 .input--number {
@@ -1738,6 +1748,31 @@ input[type="time"] {
   margin-top: 20px;
   padding-top: 18px;
   border-top: 1px solid var(--border);
+}
+.video-voice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.video-voice__label { font-size: 13px; color: var(--muted); }
+.video-voice__btn {
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+.video-voice__btn[aria-pressed="true"] {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 700;
 }
 .about__video-player {
   display: block;
