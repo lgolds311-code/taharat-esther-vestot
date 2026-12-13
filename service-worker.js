@@ -1,12 +1,15 @@
 /* טהרת אסתר - וסתות | (C) 2026 yhg | כל הזכויות שמורות | ראה קובץ LICENSE */
-const CACHE = "monthly-calendar-v29";
+const CACHE = "monthly-calendar-v30";
 const APP_SHELL = [
   "./", "./index.html", "./style.css", "./app.js", "./manifest.json",
   "./madrich.html", "./faq.html", "./privacy.html",
-  "./icon.svg", "./icon-192.png",
+  "./icon.svg", "./icon-192.png", "./icon-512.png",
+  "./logos/afikey-mayim.svg", "./logos/machon-dorot.svg",
   "./תמונות/lilac-gold.webp", "./תמונות/rose-ivory.webp",
   "./תמונות/sage-cream.webp", "./תמונות/turquoise-pearl.webp",
 ];
+// רק ספריות קוד נשמרות במטמון חוצה-מקור — לא אנליטיקס ולא כל דומיין אחר
+const CDN_HOSTS = new Set(["cdn.jsdelivr.net", "cdnjs.cloudflare.com"]);
 
 self.addEventListener("install", (event) => {
   // cache: "reload" — עוקף את מטמון ה-HTTP (GitHub Pages שומר 10 דקות), כדי שגרסה חדשה
@@ -136,15 +139,17 @@ self.addEventListener("fetch", (event) => {
         .then((cached) => cached || networkFetch)
         .catch(() => Response.error())
     );
-  } else {
-    // Cache-first לספריות CDN. תגובות opaque (תגית script בלי CORS) תקינות ונשמרות.
+  } else if (CDN_HOSTS.has(new URL(request.url).hostname)) {
+    // Cache-first לספריות CDN בלבד (לא אנליטיקס וכד׳).
+    // תגובות opaque (תגית script בלי CORS) תקינות ונשמרות.
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;
         return fetch(request).then((res) => {
           if (res && (res.ok || res.type === "opaque")) {
             const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(request, copy));
+            // waitUntil — שהשמירה תושלם גם אחרי שהתשובה הוחזרה לדף
+            event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {}));
           }
           return res;
         }).catch(() => Response.error());

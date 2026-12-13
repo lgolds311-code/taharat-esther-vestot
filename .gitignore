@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+**/.DS_Store
+
+# הגדרות מקומיות של Claude Code (מכילות נתיבי מערכת ושם משתמש)
+.claude/settings.local.json
+.claude/launch.json
+
+# תלויות ובנייה
+node_modules/
+.wrangler/
+
+# סודות
+**/.dev.vars
+**/vapid-keys.json
+
+# מקורות כבדים שלא מוגשים לאתר (ה-WebP כן מחויבים)
+תמונות/*.png

@@ -1,10 +1,15 @@
 {
-  "name": "לוח טהרת אסתר",
+  "id": "/taharat-esther-vestot/",
+  "name": "לוח טהרת אסתר — מחשבון וסתות והפסק טהרה",
   "short_name": "טהרת אסתר",
+  "description": "לוח טהרה דיגיטלי: חישוב וסתות ועונות פרישה, הפסק טהרה, שבעה נקיים וזמן הטבילה — עם תזכורות. פרטי לחלוטין, הנתונים נשמרים במכשיר בלבד.",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#130a1e",
-  "theme_color": "#130a1e",
+  "orientation": "portrait",
+  "categories": ["lifestyle", "utilities"],
+  "background_color": "#fdf4ff",
+  "theme_color": "#fdf4ff",
   "lang": "he",
   "dir": "rtl",
   "icons": [

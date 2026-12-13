@@ -685,6 +685,10 @@ body:is(.theme-light, .theme-floral, .theme-parchment, .theme-sage, .theme-pearl
 .popover__card {
   position: absolute;
   width: min(340px, calc(100vw - 28px));
+  /* במובייל, עם מקלדת פתוחה, הכרטיס גלש מהמסך וכפתורי יום/לילה/שמור נחתכו */
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: 18px;
   border: 1px solid rgba(217, 70, 239, 0.28);
   background: rgba(22, 8, 35, 0.97);
@@ -796,7 +800,7 @@ body:is(.theme-light, .theme-floral, .theme-parchment, .theme-sage, .theme-pearl
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: rgba(240, 200, 255, 0.75);
+  color: var(--text);
   flex-wrap: wrap;
 }
 
@@ -1510,7 +1514,9 @@ input[type="time"] {
   padding: 2px 4px;
   color: var(--muted);
 }
-.push-status--error { color: #dc2626; }
+/* ברירת המחדל של ה-body היא הערכה הכהה (בלי class) — שם צריך אדום בהיר */
+.push-status--error { color: #f87171; }
+body:is(.theme-light, .theme-floral, .theme-parchment, .theme-sage, .theme-pearl) .push-status--error { color: #b91c1c; }
 .popover__body p { margin: 0 0 8px; }
 
 /* שדות טקסט / מספר / שעה בהגדרות ובצור קשר — באותו סגנון כמו .input--textarea */
@@ -1834,7 +1840,7 @@ input[type="time"] {
 }
 
 .footer__links a:hover {
-  color: rgba(240, 171, 252, 0.95);
+  color: var(--brand);
 }
 
 body.theme-light .footer__links a {

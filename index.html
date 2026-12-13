@@ -6,7 +6,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>לוח טהרה דיגיטלי — מחשבון וסתות, הפסק טהרה וזמן טבילה | טהרת אסתר</title>
-    <meta name="theme-color" content="#130a1e" />
+    <!-- תואם לערכת ברירת המחדל (light); app.js מעדכן דינמית לפי הערכה שנבחרה -->
+    <meta name="theme-color" content="#fdf4ff" />
     <meta name="description" content="לוח טהרה דיגיטלי חינמי ופרטי: מחשבון וסתות ועונות פרישה לפי כל השיטות, הפסק טהרה, שבעה נקיים וחישוב זמן הטבילה במקווה — עם תזכורות בדיקה. להתקנה במכשיר, ללא הרשמה, עובד גם ללא אינטרנט." />
     <meta name="keywords" content="טהרה, לוח טהרה, טהרת אסתר, לוח פרישה, מחשבון פרישה, חישוב וסתות, וסת, וסתות, ווסת, ווסתות, פרישה, נידה, נדה, טבילה, מקוה, מקווה, עונת החודש, עונת הבינוני, יום הבינוני, הפלגה, שבעה נקיים, ספירת שבעה נקיים, בדיקות טהרה, הפסק טהרה, טהרת המשפחה, זמן טבילה, לוח עברי, הלכה, גלולות" />
     <meta name="author" content="yhg" />
@@ -24,7 +25,8 @@
     <meta name="twitter:image" content="https://lgolds311-code.github.io/taharat-esther-vestot/preview.png" />
     <link rel="manifest" href="./manifest.json" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="./icon.svg" />
+    <!-- ספארי ב-iOS אינו תומך ב-SVG לאייקון מסך הבית — חייב PNG -->
+    <link rel="apple-touch-icon" href="./icon-192.png" />
     <link rel="stylesheet" href="./style.css" />
     <script type="application/ld+json">
     {
@@ -180,7 +182,7 @@
           </div>
           <div class="about__item">
             <h3>פרטי, חינמי, וללא הרשמה</h3>
-            <p>כל הנתונים נשמרים במכשיר שלכם בלבד ואינם נשלחים לשום שרת. הלוח עובד גם ללא חיבור לאינטרנט, ומתעדכן אוטומטית כשיש חיבור.</p>
+            <p>כל הנתונים נשמרים במכשיר שלכם בלבד ואינם נשלחים לשום שרת. (אם מפעילים את התראות הרשות כשהאפליקציה סגורה — נשלחות שעות הצלצול בלבד, ללא תוכן ההתראה וללא תאריכי הראיות.) הלוח עובד גם ללא חיבור לאינטרנט, ומתעדכן אוטומטית כשיש חיבור.</p>
           </div>
         </div>
         <div class="about__video" id="video">
@@ -770,7 +772,7 @@
             <div class="contact-links">
               <a class="contact-link" href="https://afikey-mayim.co.il/%d7%a8%d7%91%d7%a0%d7%99%d7%9d/" target="_blank" rel="noopener noreferrer">
                 <span class="contact-link__logo"><img src="./logos/afikey-mayim.svg" alt="אפיקי מים" width="84" height="50"></span>
-                <span class="contact-link__text">לחיפוש מורה הוראה באזוריכם — <strong>לחצו כאן</strong></span>
+                <span class="contact-link__text">לחיפוש מורה הוראה באזורכם — <strong>לחצו כאן</strong></span>
               </a>
               <a class="contact-link" href="https://machon-dorot.org.il/" target="_blank" rel="noopener noreferrer">
                 <span class="contact-link__logo"><img src="./logos/machon-dorot.svg" alt="מכון דורות" width="84" height="50"></span>
@@ -800,6 +802,8 @@
                 <label class="form-label" for="contact-message">הודעה *</label>
                 <textarea id="contact-message" name="message" class="input--textarea" placeholder="תיאור הבעיה, הצעה לשיפור, או כל פנייה אחרת..." required></textarea>
               </div>
+              <!-- מלכודת ספאם: בוטים ממלאים כל שדה, בני אדם לא רואים את זה. FormSubmit חוסם פנייה שהשדה מלא בה -->
+              <input type="text" name="_honey" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
               <button type="submit" class="btn btn--primary btn--full" id="contact-submit">שליחה</button>
               <div id="contact-status" class="contact-status" hidden></div>
             </form>

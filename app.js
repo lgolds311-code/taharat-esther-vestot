@@ -340,17 +340,10 @@ function calcSunTimes(date, lat, lng) {
 }
 
 /** Try Hebcal Zmanim first, fall back to NOAA */
+// הניסיון להשתמש ב-Zmanim של Hebcal נזרק בכל קריאה (החתימה שם היא
+// new Zmanim(geoLocation, date, useElevation) ולא (date, lat, lng)), ולכן בפועל
+// תמיד חושב calcSunTimes — שנבדק ומדויק לכדי דקה. הוסר כדי לא לזרוק שגיאות לחינם.
 function getSunTimes(date, lat, lng) {
-  const b = window.hebcal || window.Hebcal || null;
-  const Z = b?.Zmanim || b?.default?.Zmanim;
-  if (Z) {
-    try {
-      let z;
-      try { z = new Z(date, lat, lng); } catch { z = new Z(false, date, lat, lng); }
-      const sr = z?.sunrise?.(), ss = z?.sunset?.();
-      if (sr instanceof Date && ss instanceof Date) return { sunrise: sr, sunset: ss };
-    } catch {}
-  }
   return calcSunTimes(date, lat, lng);
 }
 
@@ -369,9 +362,18 @@ const DEFAULT_LOC = { lat: 31.7683, lng: 35.2137, name: "ירושלים" };
 function loadLocation() {
   return loadJson(STORAGE.location, DEFAULT_LOC);
 }
+/** קריאת שדה דקות — 0 הוא ערך חוקי ולכן אי אפשר להשתמש ב-|| */
+function parseMinutes(raw, fallback) {
+  const v = parseInt(raw, 10);
+  return Number.isNaN(v) ? fallback : Math.max(0, v);
+}
+
 function saveLocation(lat, lng, name) {
   saveJson(STORAGE.location, { lat, lng, name, tz: "Asia/Jerusalem" });
   renderLocationStatus(name);
+  // זמני השקיעה/זריחה השתנו — הלוח והתזכורות (המקומיות ובשרת) חייבים להתעדכן
+  try { renderMonth(); } catch {}
+  try { checkDailyNotifications(); } catch {}
 }
 function renderLocationStatus(name) {
   if (els.locationStatus) els.locationStatus.textContent = name || "לא הוגדר";
@@ -388,8 +390,20 @@ function loadJson(key, fallback) {
   try { const r = localStorage.getItem(key); return r ? JSON.parse(r) : fallback; }
   catch { return fallback; }
 }
+let storageWarned = false;
 function saveJson(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    // מכסת האחסון מלאה (או חסימת אחסון בדפדפן) — בלי אזהרה הנתונים פשוט לא נשמרים בשקט
+    console.error("saveJson failed", key, err);
+    if (!storageWarned) {
+      storageWarned = true;
+      alert("לא הצלחנו לשמור את הנתונים במכשיר — ייתכן שהאחסון מלא.\n" +
+            "מומלץ לייצא גיבוי (הגדרות ← שיתוף) ולפנות מקום בדפדפן.");
+    }
+    return;
+  }
   // שינוי ברשומות משנה את מועדי הפרישה — מעדכנים את ההתראות המתוזמנות
   if (key === STORAGE.entries) refreshNotificationsSoon();
 }
@@ -646,7 +660,8 @@ function checkDailyNotifications() {
   const scheduleAt = (targetTime, id, title, body) => {
     const delay = targetTime.getTime() - now.getTime();
     if (delay < -60_000) return;          // עבר לפני יותר מדקה — דלג
-    if (delay > 20 * 3_600_000) return;   // רחוק מדי (מעבר ל-20 שעות)
+    // 26 שעות: מכסה יום מלא מ-00:01 (כולל תזכורות ערב/טבילה מאוחרות) + יום מעבר לשעון חורף
+    if (delay > 26 * 3_600_000) return;
     if (delay <= 0) {
       send(id, title, body);
     } else {
@@ -1050,18 +1065,16 @@ function collectActiveHaflagot(entries) {
     const currentInterval = hd[0].abs() - hd[1].abs() + 1;
     addInterval(currentInterval);
 
-    // בדיקת הפלגות ישנות יותר
+    // בדיקת הפלגות ישנות יותר.
+    // הפלגה ישנה נעקרת רק אם הפלגה מאוחרת ממנה עברה את מועדה (כלומר גדולה ממנה).
+    // לכן משווים למקסימום של כל ההפלגות החדשות ממנה, וממשיכים אחורה בלי break —
+    // אחרת הפלגה ארוכה שלא נעקרה הייתה נעלמת (למשל ברצף 30 → 28 → 29).
+    let maxNewer = currentInterval;
     for (let i = 1; i + 1 < hd.length; i++) {
       const olderInterval = hd[i].abs() - hd[i + 1].abs() + 1;
-      // מועד ההפלגה הצפוי: ראייה[i] + olderInterval - 1
-      const expectedAbs = hd[i].abs() + olderInterval - 1;
-      // הראייה שבדקה את ההפלגה הזו היא hd[i-1]
-      if (hd[i - 1].abs() <= expectedAbs) {
-        // הגיעה לפני המועד הצפוי (או עליו) → לא נעקרה
-        addInterval(olderInterval);
-      } else {
-        // עברה את המועד הצפוי ולא ראתה → נעקרה
-        break;
+      if (olderInterval > maxNewer) {
+        addInterval(olderInterval);   // לא נעקרה — מעולם לא הגיע יומה
+        maxNewer = olderInterval;
       }
     }
 
@@ -1187,10 +1200,8 @@ function detectRareVesetPatterns(entries, settings) {
         for (let step = 1; step <= 3; step++) {
           const nextDay   = d0 + diff01 * step;
           const nextMInfo = addHebMonths(hd0.getFullYear(), hd0.getMonth(), step);
-          const maxDay    = getHebDaysInMonth(nextMInfo.year, nextMInfo.month);
-          if (nextDay >= 1 && nextDay <= maxDay) {
-            nextHds.push(new HDateCtor(nextDay, nextMInfo.month, nextMInfo.year));
-          }
+          const hd = hebDayInMonth(nextDay, nextMInfo);
+          if (hd) nextHds.push(hd);
         }
         if (nextHds.length > 0) {
           results.push({ type: "dilug_month", diff: diff01, nextHd: nextHds[0], nextHds });
@@ -1208,10 +1219,14 @@ function detectRareVesetPatterns(entries, settings) {
           const step1 = int01 - int12;
           const step2 = int12 - int23;
           if (step1 === step2 && step1 !== 0) {
+            // כל הופעה נספרת מההופעה הקודמת (הפלגות 28, 29, 30 — לא 3 ימים רצופים)
             const nextHds = [];
+            let curHd = hd0;
             for (let s = 1; s <= 3; s++) {
               const nextRaw = int01 + step1 * s;
-              if (nextRaw > 0) nextHds.push(hd0.add(nextRaw, "d"));
+              if (nextRaw <= 0) break;
+              curHd = curHd.add(nextRaw, "d");
+              nextHds.push(curHd);
             }
             if (nextHds.length > 0) {
               results.push({ type: "dilug_haflagah", step: step1, interval: int01 + 1, nextHd: nextHds[0], nextHds });
@@ -1266,6 +1281,9 @@ function detectRareVesetPatterns(entries, settings) {
 
       const hDays = hDates.map(hd => hd.getDate());
 
+      // דילוג חוזר חלילה מחייב ימים שונים במחזור; ימים זהים = וסת חודש קבוע רגיל
+      if (new Set(hDays.slice(0, cycleLen)).size <= 1) continue;
+
       // אימות חזרת הדפוס: מחזורים 2 ו-3 זהים למחזור 1
       let patternOk = true;
       for (let c = 1; c < 3; c++) {
@@ -1280,12 +1298,9 @@ function detectRareVesetPatterns(entries, settings) {
       const lastHD  = hDates[needed - 1];
       const nextHds = [];
       for (let k = 0; k < cycleLen; k++) {
-        const targetDay  = hDays[k];
-        const nextMInfo  = addHebMonths(lastHD.getFullYear(), lastHD.getMonth(), k + 1);
-        const maxDay     = getHebDaysInMonth(nextMInfo.year, nextMInfo.month);
-        if (targetDay >= 1 && targetDay <= maxDay) {
-          nextHds.push(new HDateCtor(targetDay, nextMInfo.month, nextMInfo.year));
-        }
+        const nextMInfo = addHebMonths(lastHD.getFullYear(), lastHD.getMonth(), k + 1);
+        const hd = hebDayInMonth(hDays[k], nextMInfo);
+        if (hd) nextHds.push(hd);
       }
       if (nextHds.length > 0) {
         results.push({ type: "cyclic_dilug", cycleLen, pattern: hDays.slice(0, cycleLen), nextHd: nextHds[0], nextHds });
@@ -1303,6 +1318,22 @@ function detectRareVesetPatterns(entries, settings) {
  * @param {number} k       — מספר ההיקרות (1, 2, 3, ...)
  * @returns {Date|null}    — תאריך גרגוריאני
  */
+/**
+ * יום עברי בחודש נתון. אם היום אינו קיים באותו חודש (ל׳ בחודש חסר) —
+ * חוששת לא׳ של החודש שאחריו, כדין וסת החודש הרגיל (ראה computeExpectedOccurrence).
+ * מחזיר null רק כשהיום אינו חוקי כלל.
+ */
+function hebDayInMonth(day, mInfo) {
+  try {
+    if (day < 1 || day > 30) return null;   // ל״א ומעלה אינו תאריך עברי — טרם הוכרע, לא מסמנים
+    const maxDay = getHebDaysInMonth(mInfo.year, mInfo.month);
+    if (day <= maxDay) return new HDateCtor(day, mInfo.month, mInfo.year);
+    // ל׳ בחודש חסר — חוששת לא׳ של החודש שאחריו, כדין וסת החודש הרגיל
+    const skip = addHebMonths(mInfo.year, mInfo.month, 1);
+    return new HDateCtor(1, skip.month, skip.year);
+  } catch { return null; }
+}
+
 function computeExpectedOccurrence(fixed, baseHd, k) {
   try {
     if (fixed.type === "month") {
@@ -1358,12 +1389,29 @@ function getActiveVesetState(entries) {
 
   if (!estFixed) return { mode: "none" };
 
+  const today = startOfDay(new Date());
+
+  // ── וסת הפלגה לשיטת רש״ל ──────────────────────────────────────────────
+  // "לעולם מונים ההפלגה מיום שראתה ולא מיום שהיתה ראויה לראות בו"
+  // (שו״ע הרב יו״ד קפ״ט ס״ה בשם הרמב״ן והש״ך, דלא כט״ז).
+  // לכן השעון נספר אך ורק מראיות בפועל: כל ראייה פותחת הפלגה חדשה, וכשעבר
+  // יומה ולא ראתה — אין לה יום לחשוש לו עד שתראה שוב (אף שהוסת עצמו נעקר רק בג׳).
+  // ומכאן גם שחזרה לקביעות מחייבת שתי ראיות בפועל במרחק ההפלגה — אין הפלגה בראייה אחת.
+  if (estFixed.type === "haflagah" && (state.settings?.fixedHaflagahMethod || "beit_yosef") === "rashal") {
+    return haflagahStateRashal(entries, estFixed, today);
+  }
+
+  // ── ב״י / ט״ז: השעון ממשיך מיום הקביעות, גם כשלא ראתה בו ──────────────
   // סימולציה קדימה מהבסיס — ספירת פוספוסים וחזרות
-  const today  = startOfDay(new Date());
-  const isoSet = new Set(entries.map(e => e.iso));
   let baseHd   = estBaseHd;
   let missed   = 0;
   let k        = 1;
+
+  // נעקר אחרי 3 פספוסים — אבל לא מפסיקים לסרוק:
+  // "אבל הואיל ולא קבעה אחר, אם תחזור לראות בו פעם אחת, חוזרת לקביעותה"
+  // (הוראות הלכתיות-וסתות — עקירת הוסתות). התנאי "לא קבעה אחר" מתקיים מאליו,
+  // כי estFixed הוא תמיד הקביעות האחרונה בהיסטוריה — אם קבעה וסת חדש, הוא זה שנבחר.
+  let uprooted = false;
 
   while (true) {
     const expGreg = computeExpectedOccurrence(estFixed, baseHd, k);
@@ -1374,18 +1422,24 @@ function getActiveVesetState(entries) {
 
     // בדיקה הלכתית: גם התאריך וגם העונה (יום/לילה) חייבים להיות תואמים לוסת הקבוע
     if (rec && rec.tod === estFixed.tod) {
-      // ראתה בזמן הקבוע (ובאותה עונה!) — אישור, מאפסים
-      baseHd = new HDateCtor(expGreg);
-      missed = 0;
-      k      = 1;
+      // ראתה בזמן הקבוע (ובאותה עונה!) — אישור, מאפסים.
+      // אם הוסת כבר נעקר — ראייה אחת כזו מחזירה אותה לקביעותה.
+      baseHd   = new HDateCtor(expGreg);
+      missed   = 0;
+      k        = 1;
+      uprooted = false;
     } else {
       // יום הוסת הוא היום — הוא עוד לא עבר, ולכן עוד לא "פוספס": הוסת עדיין בתוקף ומסומן היום
       if (expGreg >= today) break;
-      missed++;
-      if (missed >= 3) return { mode: "none" }; // נעקר
+      if (!uprooted) {
+        missed++;
+        if (missed >= 3) uprooted = true;   // נעקר; ממשיכים לסרוק אולי חזרה לקביעותה
+      }
       k++;
     }
   }
+
+  if (uprooted) return { mode: "none" };   // נעקר ולא חזרה אליו
 
   // חזרה לוסת הקבוע: הראייה האחרונה היא זו שאישרה את הוסת (בזמנו ובעונתו) —
   // אינה חוששת עוד לוסת שאינו קבוע
@@ -1395,6 +1449,67 @@ function getActiveVesetState(entries) {
 
   // עדיין פעיל: הראיה האחרונה (entries[0]) שונה מהוסת הקבוע
   return { mode: "changed", fixed: estFixed, confirmedBaseHd: baseHd, missedCount: missed };
+}
+
+/**
+ * מצב וסת הפלגה קבוע לשיטת רש״ל — השעון נמדד מראיות בפועל בלבד.
+ * עוברים על הראיות מהישנה לחדשה: זוג ראיות במרחק ההפלגה (ובעונת הוסת) = אישור;
+ * זוג במרחק אחר = פספוס (עבר יומה ולא ראתה). עקירה בשלושה פספוסים,
+ * וחזרה לקביעות בזוג ראיות חדש במרחק ההפלגה.
+ * @param {Array} entries רשומות ממוינות מהחדשה לישנה
+ */
+function haflagahStateRashal(entries, fixed, today) {
+  const step = fixed.interval - 1;
+  const seq  = [...entries].reverse();   // מהישנה לחדשה
+
+  let missed     = 0;
+  let uprooted   = false;
+  let confirmed  = null;   // הראייה האחרונה שאישרה את ההפלגה
+
+  const addMiss = () => {
+    if (uprooted) return;
+    missed++;
+    if (missed >= 3) uprooted = true;
+  };
+
+  for (let i = 1; i < seq.length; i++) {
+    let prevHd, currHd;
+    try {
+      prevHd = new HDateCtor(seq[i - 1].date);
+      currHd = new HDateCtor(seq[i].date);
+    } catch { continue; }
+
+    const gap     = currHd.abs() - prevHd.abs();
+    const bothTod = seq[i].tod === fixed.tod && seq[i - 1].tod === fixed.tod;
+
+    if (gap === step && bothTod) {
+      // שתי ראיות במרחק ההפלגה ובעונתה — ההפלגה אושרה (ומחזירה לקביעות אם נעקר)
+      confirmed = currHd;
+      missed    = 0;
+      uprooted  = false;
+    } else if (gap > step) {
+      // עבר יום ההפלגה מהראייה הקודמת ולא ראתה בו
+      addMiss();
+    }
+    // gap < step: ראתה לפני מועד ההפלגה — יומה עוד לא עבר, אין כאן פספוס
+  }
+
+  // הראייה האחרונה: אם כבר עבר יום ההפלגה שלה ולא ראתה — פספוס נוסף
+  try {
+    const lastHd = new HDateCtor(seq[seq.length - 1].date);
+    if (lastHd.add(step, "d").greg() < today) addMiss();
+  } catch {}
+
+  if (uprooted) return { mode: "none" };
+
+  const lastIso = entries[0].iso;
+  if (missed === 0 && confirmed && lastIso === isoKey(confirmed.greg())) {
+    return { mode: "fixed", fixed };   // ראייתה האחרונה אישרה את ההפלגה
+  }
+
+  let baseHd = confirmed;
+  if (!baseHd) { try { baseHd = new HDateCtor(entries[0].date); } catch { return { mode: "none" }; } }
+  return { mode: "changed", fixed, confirmedBaseHd: baseHd, missedCount: missed };
 }
 
 /**
@@ -1847,15 +1962,39 @@ function computeMarks() {
 // ─────────────────────────────────────────────────────────────────────────────
 // Render
 // ─────────────────────────────────────────────────────────────────────────────
+let hebLibWaitTimer = null;   // טיימר יחיד — קריאות חוזרות לא מכפילות אותו
+let hebLibAttempts  = 0;
+const HEB_LIB_MAX_ATTEMPTS = 25;   // ~10 שניות
+
 function renderMonth() {
   if (!HDateCtor) HDateCtor = resolveHDateCtor();
 
   if (!HDateCtor || !state.viewHYear || !state.viewHMonth) {
     els.grid.innerHTML    = "";
+    els.monthSub.textContent   = "";
+
+    if (hebLibAttempts >= HEB_LIB_MAX_ATTEMPTS) {
+      // הספרייה לא נטענה (CDN חסום בסינון אינטרנט, או אין חיבור בביקור ראשון)
+      els.monthLabel.textContent = "⚠️";
+      els.monthHeb.textContent   = "לא הצלחנו לטעון את לוח השנה העברי";
+      els.grid.innerHTML =
+        '<div class="lib-error">' +
+        '<p>ייתכן שהחיבור לאינטרנט נותק, או שסינון האתרים חוסם את ספריית התאריכים העברית.</p>' +
+        '<button type="button" id="lib-retry" class="btn btn--primary">נסי שוב</button>' +
+        '</div>';
+      document.getElementById("lib-retry")?.addEventListener("click", () => {
+        hebLibAttempts = 0;
+        renderMonth();
+      });
+      return;
+    }
+
     els.monthLabel.textContent = "⌛";
     els.monthHeb.textContent   = "טוען ספרייה עברית…";
-    els.monthSub.textContent   = "";
-    setTimeout(() => {
+    if (hebLibWaitTimer) return;   // כבר ממתינים — לא לפתוח טיימר נוסף
+    hebLibWaitTimer = setTimeout(() => {
+      hebLibWaitTimer = null;
+      hebLibAttempts++;
       HDateCtor = resolveHDateCtor();
       if (HDateCtor && !state.viewHYear) {
         const t = todayHebDate();
@@ -1865,6 +2004,7 @@ function renderMonth() {
     }, 400);
     return;
   }
+  hebLibAttempts = 0;
 
   const { viewHYear: hY, viewHMonth: hM } = state;
   const firstGreg   = firstGregOfHebMonth(hY, hM);
@@ -2100,7 +2240,12 @@ function buildCell({ date, muted, today, marks }) {
     const nekiimDay = isShivaNekiimDay(key);
     let extraHTML = "";
 
-    if (nekiimDay) {
+    // גם אם הספירה נשברה (בדיקה שסומנה ✗) — חייבים להמשיך להציג את שורת הבדיקות,
+    // אחרת הסימון נתקע על המשבצת ואין שום דרך בממשק לבטל אותו.
+    const recForChecks = state.entries[key] || {};
+    const hasOrphanCheck = !!(recForChecks.checkMorning || recForChecks.checkEvening);
+
+    if (nekiimDay || hasOrphanCheck) {
       // יום בתוך שבעה נקיים — כפתורי בדיקת בוקר/ערב
       const rec   = state.entries[key] || {};
       const mOk   = rec.checkMorning === "ok"   ? " popover__check-btn--active" : "";
@@ -2112,7 +2257,10 @@ function buildCell({ date, muted, today, marks }) {
       const restartStyle = hasFail0 ? "" : " style=\"display:none\"";
       const restartActive = restartDone ? " popover__check-btn--active" : "";
       const restartLabel = restartDone ? "✓ הפסק בוצע" : "בצע הפסק טהרה היום";
-      extraHTML = `<div class="popover__hefsek-section"><div class="popover__hefsek-title">יום ${nekiimDay} בשבעה נקיים</div><div class="popover__check-row"><span class="popover__check-label">בדיקת בוקר</span><button type="button" class="popover__check-btn popover__check-btn--ok${mOk}" data-check="morning" data-val="ok">✓</button><button type="button" class="popover__check-btn popover__check-btn--fail${mFail}" data-check="morning" data-val="fail">✗</button></div><div class="popover__check-row"><span class="popover__check-label">בדיקת ערב</span><button type="button" class="popover__check-btn popover__check-btn--ok${eOk}" data-check="evening" data-val="ok">✓</button><button type="button" class="popover__check-btn popover__check-btn--fail${eFail}" data-check="evening" data-val="fail">✗</button></div><div class="popover__hefsek-restart-section"${restartStyle}><div class="popover__check-row"><span class="popover__check-label">הבדיקה לא תקינה —</span><button type="button" class="popover__check-btn${restartActive}" data-hefsek-restart="1">${restartLabel}</button></div></div></div>`;
+      const nekiimTitle  = nekiimDay
+        ? `יום ${nekiimDay} בשבעה נקיים`
+        : "בדיקות — הספירה נפסקה (לחצי שוב על הסימון כדי לבטלו)";
+      extraHTML = `<div class="popover__hefsek-section"><div class="popover__hefsek-title">${nekiimTitle}</div><div class="popover__check-row"><span class="popover__check-label">בדיקת בוקר</span><button type="button" class="popover__check-btn popover__check-btn--ok${mOk}" data-check="morning" data-val="ok">✓</button><button type="button" class="popover__check-btn popover__check-btn--fail${mFail}" data-check="morning" data-val="fail">✗</button></div><div class="popover__check-row"><span class="popover__check-label">בדיקת ערב</span><button type="button" class="popover__check-btn popover__check-btn--ok${eOk}" data-check="evening" data-val="ok">✓</button><button type="button" class="popover__check-btn popover__check-btn--fail${eFail}" data-check="evening" data-val="fail">✗</button></div><div class="popover__hefsek-restart-section"${restartStyle}><div class="popover__check-row"><span class="popover__check-label">הבדיקה לא תקינה —</span><button type="button" class="popover__check-btn${restartActive}" data-hefsek-restart="1">${restartLabel}</button></div></div></div>`;
     } else {
       const rec = state.entries[key] || {};
       if (rec.hefsek) {
@@ -2408,11 +2556,18 @@ function exportIcs() {
   const events    = [];
   const uidCount  = {}; // מונה לפי iso+cat למניעת UID כפול
 
+  // לא מייצאים אירועים שכבר חלפו — תזכורות יומן על הפסקי טהרה מלפני חודשים הן רעש
+  const icsFrom = new Date();
+  icsFrom.setHours(0, 0, 0, 0);
+  icsFrom.setDate(icsFrom.getDate() - 7);
+
   for (const [iso, labels] of Object.entries(marks)) {
     const cellDate = parseIsoKey(iso); if (!cellDate) continue;
+    if (cellDate < icsFrom) continue;
     for (const { label, cat, tod } of labels) {
       if (cat === "pill-stop") continue;         // סימון ידני — לא אירוע מחושב
       if (cat === "approaching-veset") continue; // תג על יום וסת שכבר מיוצא בעצמו
+      if (cat === "hefsek") continue;            // סימון ידני של המשתמשת, לא תאריך מחושב
       // משבצת = תאריך עברי שמתחיל בלילה שלפניו. עונת לילה מתחילה בשקיעה של היום הלועזי
       // הקודם — האירוע נרשם באותו יום, כדי שהתזכורת תגיע לפני העונה ולא אחריה.
       const isNight   = tod === "night";
@@ -2496,7 +2651,24 @@ els.importBackupFile?.addEventListener("change", (e) => {
   reader.onload = (ev) => {
     try {
       const data = JSON.parse(ev.target.result);
-      if (!data || typeof data !== "object") throw new Error("פורמט לא תקין");
+      // אימות מבנה: אובייקט רגיל (לא מערך), ו-entries/settings אם קיימים — אובייקטים
+      const isPlainObj = (o) => !!o && typeof o === "object" && !Array.isArray(o);
+      if (!isPlainObj(data)) throw new Error("פורמט לא תקין");
+      if (data.entries  !== undefined && !isPlainObj(data.entries))  throw new Error("פורמט לא תקין");
+      if (data.settings !== undefined && !isPlainObj(data.settings)) throw new Error("פורמט לא תקין");
+      if (data.entries === undefined && data.settings === undefined && data.location === undefined) {
+        throw new Error("פורמט לא תקין");
+      }
+      // אישור לפני דריסה — טעות בבחירת קובץ מוחקת את כל ההיסטוריה
+      const existing = Object.keys(state.entries || {}).length;
+      const incoming = Object.keys(data.entries || {}).length;
+      if (existing > 0) {
+        const ok = confirm(
+          `הייבוא ידרוס את כל הנתונים הקיימים במכשיר (${existing} רשומות) ` +
+          `ויחליף אותם בנתוני הגיבוי (${incoming} רשומות).\n\nלהמשיך?`
+        );
+        if (!ok) { e.target.value = ""; return; }
+      }
       if (data.entries)  { state.entries  = data.entries;  saveJson(STORAGE.entries, state.entries); }
       if (data.settings) {
         // התראות דרך השרת דורשות הסכמה במכשיר הזה — לא עוברות מגיבוי של מכשיר אחר
@@ -2509,6 +2681,7 @@ els.importBackupFile?.addEventListener("change", (e) => {
       state.settings.theme = applyTheme(state.settings.theme || "light");
       syncSettingsUI();
       renderMonth();
+      checkDailyNotifications();   // גם גיבוי שמכיל רק מיקום משנה את זמני התזכורות
       alert("הנתונים שוחזרו בהצלחה.");
     } catch {
       alert("שגיאה בייבוא הקובץ. ודאי שהקובץ תקין.");
@@ -2536,7 +2709,13 @@ els.clearAll.addEventListener("click", clearAll);
 
 window.addEventListener("keydown", (e) => {
   // RTL: ימין (→) = חודש קודם, שמאל (←) = חודש הבא
+  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
   if (!els.popover.hidden) return; // אל תנווט כשפופאפ פתוח
+  // לא לנווט בזמן הקלדה בשדה, ולא כשמודאל כלשהו פתוח מעל הלוח
+  if (e.target?.closest?.("input, textarea, select, [contenteditable]")) return;
+  const anyModalOpen = ["#settings-modal", "#history-modal", "#annual-modal", "#tour-overlay"]
+    .some(sel => { const el = document.querySelector(sel); return el && !el.hidden; });
+  if (anyModalOpen) return;
   if (e.key === "ArrowRight") {
     const p = addHebMonths(state.viewHYear, state.viewHMonth, -1);
     state.viewHYear = p.year; state.viewHMonth = p.month; renderMonth();
@@ -2979,7 +3158,7 @@ els.notif2Name?.addEventListener("change", (e) => {
   saveSettings(state.settings);
 });
 els.notif2Min?.addEventListener("change", (e) => {
-  state.settings.reminderEndMin = Math.max(0, parseInt(e.target.value) || 30);
+  state.settings.reminderEndMin = parseMinutes(e.target.value, 30);
   saveSettings(state.settings);
 });
 els.notif1FixedTime?.addEventListener("change", (e) => {
@@ -3053,7 +3232,7 @@ els.hefsekMinDay?.addEventListener("change", (e) => {
   renderMonth(); // "זמן הפסק טהרה" בלוח תלוי ביום המינימלי
 });
 els.hefsekReminderMin?.addEventListener("change", (e) => {
-  state.settings.hefsekReminderMin = Math.max(0, parseInt(e.target.value) || 30);
+  state.settings.hefsekReminderMin = parseMinutes(e.target.value, 30);
   saveSettings(state.settings);
 });
 els.hefsekReminderTime?.addEventListener("change", (e) => {
@@ -3061,7 +3240,7 @@ els.hefsekReminderTime?.addEventListener("change", (e) => {
   saveSettings(state.settings);
 });
 els.hefsekMorningMin?.addEventListener("change", (e) => {
-  state.settings.hefsekMorningMin = Math.max(0, parseInt(e.target.value) || 0);
+  state.settings.hefsekMorningMin = parseMinutes(e.target.value, 0);
   saveSettings(state.settings);
 });
 els.hefsekMorningTime?.addEventListener("change", (e) => {
@@ -3069,7 +3248,7 @@ els.hefsekMorningTime?.addEventListener("change", (e) => {
   saveSettings(state.settings);
 });
 els.hefsekEveningMin?.addEventListener("change", (e) => {
-  state.settings.hefsekEveningMin = Math.max(0, parseInt(e.target.value) || 30);
+  state.settings.hefsekEveningMin = parseMinutes(e.target.value, 30);
   saveSettings(state.settings);
 });
 els.hefsekEveningTime?.addEventListener("change", (e) => {
@@ -3175,6 +3354,13 @@ document.getElementById("contact-form")?.addEventListener("submit", async (e) =>
     statusEl.hidden      = false;
     return;
   }
+  // הטופס הוא novalidate, ולכן בלי בדיקה כאן כתובת שגויה נשלחת ואי אפשר להשיב עליה
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    statusEl.textContent = "כתובת המייל אינה תקינה — בלעדיה לא נוכל לחזור אליכם.";
+    statusEl.className   = "contact-status contact-status--err";
+    statusEl.hidden      = false;
+    return;
+  }
 
   btn.disabled = true;
   btn.textContent = "שולח…";
@@ -3183,7 +3369,10 @@ document.getElementById("contact-form")?.addEventListener("submit", async (e) =>
   try {
     const data = new FormData(form);
     data.append("_subject", "פנייה מאפליקציית טהרת אסתר");
-    const res = await fetch("https://formsubmit.co/ajax/lgolds311@gmail.com", {
+    data.append("_template", "table");
+    // טוקן אנונימי של FormSubmit — מחליף את כתובת המייל הגלויה, כדי שלא תיחשף
+    // לסורקי ספאם בקוד הפומבי. הפניות עדיין מגיעות לאותה תיבה.
+    const res = await fetch("https://formsubmit.co/ajax/646454abfaea6d0ea6e99562fdd19bcb", {
       method: "POST",
       headers: { "Accept": "application/json" },
       body: data,
@@ -3193,7 +3382,9 @@ document.getElementById("contact-form")?.addEventListener("submit", async (e) =>
     statusEl.className   = "contact-status contact-status--ok";
     form.reset();
   } catch {
-    statusEl.textContent = "שגיאה בשליחה. אפשר לנסות שוב, או לפנות ישירות ל-lgolds311@gmail.com";
+    // הכתובת מורכבת בזמן ריצה כדי שלא תופיע כטקסט גלוי לסורקי ספאם בקוד המקור
+    const fallbackMail = ["lgolds311", "gmail.com"].join("@");
+    statusEl.textContent = `שגיאה בשליחה. אפשר לנסות שוב, או לפנות ישירות ל-${fallbackMail}`;
     statusEl.className   = "contact-status contact-status--err";
   } finally {
     statusEl.hidden  = false;
@@ -3306,7 +3497,7 @@ function syncSettingsUI() {
   if (els.hefsekReminderMin)  els.hefsekReminderMin.value   = state.settings.hefsekReminderMin ?? 30;
   if (els.hefsekReminderTime) els.hefsekReminderTime.value  = state.settings.hefsekReminderTime || "";
   if (els.hefsekMorningMin)   els.hefsekMorningMin.value    = state.settings.hefsekMorningMin ?? 0;
-  if (els.hefsekMorningTime)  els.hefsekMorningTime.value   = state.settings.hefsekMorningTime || "07:00";
+  if (els.hefsekMorningTime)  els.hefsekMorningTime.value   = state.settings.hefsekMorningTime ?? "07:00";
   if (els.hefsekEveningMin)   els.hefsekEveningMin.value    = state.settings.hefsekEveningMin ?? 30;
   if (els.hefsekEveningTime)  els.hefsekEveningTime.value   = state.settings.hefsekEveningTime || "";
   if (els.hefsekMikvehToggle) {
@@ -3522,7 +3713,9 @@ function pushPingTimes(items) {
   const times = [];
   for (const i of items) {
     const t = Math.floor(i.t / 60_000) * 60;
-    if (!times.length || t - times[times.length - 1] >= 120) times.push(t);
+    // חלון ה-service-worker הוא 120 שניות קדימה; מרווח של 60 שניות בלבד בין צלצולים
+    // משאיר שולי ביטחון לסטיית שעון במכשיר, כדי שתזכורת צמודה לא תיפול בין הכיסאות
+    if (!times.length || t - times[times.length - 1] >= 60) times.push(t);
   }
   return times;
 }
@@ -3781,7 +3974,7 @@ const TOUR_STEPS = [
   },
   {
     title: "הגדרות ⚙️",
-    text: "לחצי כאן לפתיחת הגדרות האפליקציה: שיטת חישוב וסתות, עיצוב, התראות, הפסק טהרה, גלולות ועוד.\n\nחשוב: אין צורך לעדכן ידנית את הפסק הטהרה — הלוח מחשב הכל אוטומטית לאחר רישום ראייה.",
+    text: "לחצי כאן לפתיחת הגדרות האפליקציה: שיטת חישוב וסתות, עיצוב, התראות, הפסק טהרה, גלולות ועוד.\n\nחשוב: הלוח מחשב בעצמו את היום הכשיר להפסק טהרה ומזכיר לך — אבל לאחר הבדיקה עלייך לסמן בלוח ✓ תקין, וזה מה שמתחיל את ספירת השבעה נקיים.",
     target: "#settings-btn",
   },
   {
@@ -3941,6 +4134,17 @@ if (!localStorage.getItem(STORAGE.tourSeen)) {
     male:   "./videos/madrich-video-male.mp4",
     music:  "./videos/madrich-video.mp4",
   };
+  // אם קובץ קול חסר (עדיין לא הופק) — נופלים חזרה לפס הקול עם המנגינה,
+  // כדי שלא יוצג נגן שבור. הפתרון האמיתי הוא להעלות את שני הקבצים.
+  video.addEventListener("error", () => {
+    if (video.src && !video.src.endsWith("madrich-video.mp4")) {
+      console.warn("video source missing, falling back to music track:", video.src);
+      current = "music";
+      mark("music");
+      video.src = SRC.music;
+      video.load();
+    }
+  }, true);
   const KEY = "monthlyCalendar.videoVoice.v1";
   const mark = (voice) => btns.forEach(b => b.setAttribute("aria-pressed", String(b.dataset.voice === voice)));
   let current = "female";

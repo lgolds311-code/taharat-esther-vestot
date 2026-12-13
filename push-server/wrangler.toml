@@ -23,7 +23,8 @@ namespace_id = "1001"
 simple = { limit = 120, period = 60 }
 
 [vars]
-ALLOWED_ORIGINS = "https://lgolds311-code.github.io,http://localhost:3456"
+# פרודקשן בלבד. לפיתוח מקומי מוסיפים ALLOWED_ORIGINS עם localhost בקובץ .dev.vars
+ALLOWED_ORIGINS = "https://lgolds311-code.github.io"
 VAPID_SUBJECT   = "https://lgolds311-code.github.io/taharat-esther-vestot/"
 
 # סודות (לא בקובץ הזה! מוגדרים עם wrangler secret put, ובבדיקות מקומיות ב-.dev.vars):

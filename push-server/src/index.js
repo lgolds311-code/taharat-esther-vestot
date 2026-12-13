@@ -125,11 +125,15 @@ async function sendPing(env, endpoint) {
 // ─────────────────────────────────────────────────────────────────────────────
 // API
 // ─────────────────────────────────────────────────────────────────────────────
-async function readJson(req) {
+async function readJson(req, maxBytes = MAX_BODY) {
   const text = await req.text();
-  if (text.length > MAX_BODY) return null;
+  if (text.length > maxBytes) return null;
   try { return JSON.parse(text); } catch { return null; }
 }
+
+// גוף הבקשה הפנימית של /v1/dispatch: עד BATCH jobs, וכתובת push יכולה להגיע ל-1024 תווים
+// (אפל/FCM). 16KB לא מספיקים לקבוצה מלאה — וכל הקבוצה הייתה נכשלת ב-400 בשקט.
+const MAX_DISPATCH_BODY = BATCH * 1_400;
 
 const validToken = (t) => typeof t === "string" && /^[A-Za-z0-9_-]{32,128}$/.test(t);
 
@@ -238,7 +242,10 @@ async function dispatchDue(env) {
     const chunks = [];
     for (let i = 0; i < jobs.length; i += BATCH) chunks.push(jobs.slice(i, i + BATCH));
     let stats;
-    if (chunks.length === 1 || !env.SELF) {
+    if (chunks.length > 1 && (!env.SELF || !env.DISPATCH_KEY)) {
+      console.warn("fanout unavailable (SELF/DISPATCH_KEY missing) — sending first chunk only");
+    }
+    if (chunks.length === 1 || !env.SELF || !env.DISPATCH_KEY) {
       stats = await processJobs(env, chunks[0]);
     } else {
       // עומס (למשל כולן בשקיעה): כל קבוצה נשלחת בהרצה נפרדת של השרת, עם מגבלות משלה.
@@ -286,7 +293,7 @@ export default {
     // הרצת-משנה פנימית (מגיעה רק מהשרת עצמו, עם מפתח פנימי)
     if (req.method === "POST" && url.pathname === "/v1/dispatch") {
       if (!env.DISPATCH_KEY || req.headers.get("X-Dispatch-Key") !== env.DISPATCH_KEY) return json({ error: "forbidden" }, 403);
-      const body = await readJson(req);
+      const body = await readJson(req, MAX_DISPATCH_BODY);
       if (!body || !Array.isArray(body.jobs)) return json({ error: "bad_request" }, 400);
       const jobs = body.jobs.slice(0, BATCH).filter(j => j && typeof j.id === "string" && Number.isInteger(j.maxT) && validEndpoint(j.endpoint, env));
       const stats = await processJobs(env, jobs);

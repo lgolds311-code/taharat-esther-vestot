@@ -67,9 +67,18 @@ let meta = Object.fromEntries(db("SELECT k, v FROM meta").map(x => [x.k, JSON.pa
 check("נרשם מצב תפעולי", !!meta.last_dispatch, JSON.stringify(meta.last_dispatch));
 await post("/v1/unsubscribe", { endpoint: ep("busy1"), token: tok("a") });
 
+// גוף הבקשה הפנימית חייב להתאים לקבוצה מלאה של כתובות ארוכות
+{
+  const sample = JSON.stringify({ jobs: Array.from({ length: 40 }, (_, i) => ({ id: tok("a"), endpoint: `https://web.push.apple.com/${"x".repeat(900)}${i}`, maxT: 1790000000 })) });
+  check(`גוף /v1/dispatch לקבוצה מלאה נכנס במגבלה (${sample.length} תווים)`, sample.length <= 40 * 1400);
+}
+
 // ── 3. פיצול עומס: 85 מנויים באותה דקה (3 הרצות: 40 + 40 + 5) ──
+// הכתובות באורך מציאותי (FCM/אפל — מאות תווים). עם כתובות קצרות הבדיקה החמיצה
+// את התקלה שבה גוף הבקשה הפנימית ל-/v1/dispatch חרג מהמגבלה וכל הקבוצה נכשלה ב-400.
 const N = 85;
-for (let i = 0; i < N; i++) await post("/v1/sync", { endpoint: ep(`u${i}`), token: tok("a"), times: [now() - 10] });
+const longEp = (i) => ep(`u${i}-${"x".repeat(340)}`);
+for (let i = 0; i < N; i++) await post("/v1/sync", { endpoint: longEp(i), token: tok("a"), times: [now() - 10] });
 writeFileSync(LOG, "");
 await cron();
 await new Promise(r => setTimeout(r, 2500));
